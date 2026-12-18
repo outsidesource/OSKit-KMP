@@ -48,6 +48,10 @@ interface IExternalKmpFs : IKmpFs, IKmpFsFilePicker {
      * iOS does not have a native save dialog and will instead show a directory picker to save the file. The newly
      * created file ref is returned unless the dialog is cancelled.
      *
+     * On WASM without the File System Access API (non-Chromium browsers or non-secure origins such as a plain
+     * http:// IP address), no dialog is shown. A ref is returned immediately and its contents are delivered as a
+     * download when its sink is closed. The same applies to writing files returned by [pickFile] and [pickFiles].
+     *
      * @param fileName The suggested file name to the user. The user can override this.
      * @param startingDir The directory the file picker will start from.
      */

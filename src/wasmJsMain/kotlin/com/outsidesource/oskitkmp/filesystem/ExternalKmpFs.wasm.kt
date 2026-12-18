@@ -136,7 +136,12 @@ internal class WasmExternalKmpFs : IExternalKmpFs, IInitializableKmpFs {
         if (context == null) return Outcome.Error(KmpFsError.NotInitialized)
         if (startingDir != null && !startingDir.isDirectory) return Outcome.Error(KmpFsError.RefIsNotDirectory)
         if (startingDir != null && startingDir.fsType != KmpFsType.External) return Outcome.Error(KmpFsError.RefFsType)
-        if (!supportsFileSystemApi) return Outcome.Error(KmpFsError.NotSupported)
+        // Without the File System Access API (e.g. non-secure origins) the file can only be written by downloading it,
+        // so no dialog is shown here. The download is triggered when the ref's sink is closed.
+        if (!supportsFileSystemApi) {
+            val key = WasmFsHandleRegister.putHandle(WasmPendingDownload(fileName))
+            return Outcome.Ok(KmpFsRef(ref = key, name = fileName, isDirectory = false, fsType = KmpFsType.External))
+        }
 
         val options = showSaveFilePickerOptions(fileName)
         val handle = showSaveFilePicker(options).kmpAwaitOutcome().unwrapOrReturn { return Outcome.Ok(null) }
@@ -149,18 +154,7 @@ internal class WasmExternalKmpFs : IExternalKmpFs, IInitializableKmpFs {
         fileName: String,
     ): Outcome<Unit, KmpFsError> {
         if (context == null) return Outcome.Error(KmpFsError.NotInitialized)
-
-        jsTryOutcome {
-            val url = URL.createObjectURL(Blob(arrayOf(bytes.toArrayBuffer()).toJsArray()))
-            val a = document.createElement("a") as HTMLAnchorElement
-            a.href = url
-            a.download = fileName
-            a.click()
-            URL.revokeObjectURL(url)
-            (0).toJsNumber()
-        }.unwrapOrReturn { return Outcome.Error(KmpFsError.Unknown(it.error)) }
-
-        return Outcome.Ok(Unit)
+        return downloadFile(bytes, fileName)
     }
 
     override suspend fun resolveRefFromPath(path: String): Outcome<KmpFsRef, KmpFsError> =
@@ -180,4 +174,24 @@ internal class WasmExternalKmpFs : IExternalKmpFs, IInitializableKmpFs {
     override suspend fun readMetadata(ref: KmpFsRef): Outcome<KmpFileMetadata, KmpFsError> = fsMixin.readMetadata(ref)
 
     override suspend fun exists(ref: KmpFsRef): Boolean = fsMixin.exists(ref)
+}
+
+/**
+ * Handle for a file created by [WasmExternalKmpFs.pickSaveFile] when the File System Access API is unavailable. Its
+ * contents are delivered to the user as a download when the ref's sink is closed.
+ */
+internal data class WasmPendingDownload(val fileName: String)
+
+internal fun downloadFile(bytes: ByteArray, fileName: String): Outcome<Unit, KmpFsError> {
+    jsTryOutcome {
+        val url = URL.createObjectURL(Blob(arrayOf(bytes.toArrayBuffer()).toJsArray()))
+        val a = document.createElement("a") as HTMLAnchorElement
+        a.href = url
+        a.download = fileName
+        a.click()
+        URL.revokeObjectURL(url)
+        (0).toJsNumber()
+    }.unwrapOrReturn { return Outcome.Error(KmpFsError.Unknown(it.error)) }
+
+    return Outcome.Ok(Unit)
 }

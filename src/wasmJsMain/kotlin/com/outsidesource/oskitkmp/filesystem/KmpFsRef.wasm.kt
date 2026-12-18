@@ -5,8 +5,10 @@ package com.outsidesource.oskitkmp.filesystem
 import com.outsidesource.oskitkmp.concurrency.kmpAwaitOutcome
 import com.outsidesource.oskitkmp.io.IKmpIoSink
 import com.outsidesource.oskitkmp.io.IKmpIoSource
-import com.outsidesource.oskitkmp.io.WasmKmpIoSink
+import com.outsidesource.oskitkmp.io.WasmDownloadableKmpIoSink
+import com.outsidesource.oskitkmp.io.WasmFileStreamKmpIoSink
 import com.outsidesource.oskitkmp.io.WasmKmpIoSource
+import com.outsidesource.oskitkmp.lib.toByteArray
 import com.outsidesource.oskitkmp.outcome.Outcome
 import com.outsidesource.oskitkmp.outcome.unwrapOrReturn
 import org.w3c.files.File
@@ -23,10 +25,9 @@ actual suspend fun KmpFsRef.source(): Outcome<IKmpIoSource, KmpFsError> {
 
 actual suspend fun KmpFsRef.sink(mode: KmpFsWriteMode): Outcome<IKmpIoSink, KmpFsError> {
     if (isDirectory) return Outcome.Error(KmpFsError.ReadWriteOnDirectory)
-    when (fsType) {
-        KmpFsType.Internal -> if (!supportsOpfs) return Outcome.Error(KmpFsError.NotSupported)
-        KmpFsType.External -> if (!supportsFileSystemApi) return Outcome.Error(KmpFsError.NotSupported)
-    }
+    if (fsType == KmpFsType.Internal && !supportsOpfs) return Outcome.Error(KmpFsError.NotSupported)
+    // Without the File System Access API (e.g. non-secure origins) external files can't be written in place
+    if (fsType == KmpFsType.External && !supportsFileSystemApi) return downloadableSink(mode)
 
     val handle = WasmFsHandleRegister.getHandle(ref, WasmFsHandleAccessMode.Write)
         as? FileSystemFileHandle ?: return Outcome.Error(KmpFsError.InvalidRef)
@@ -40,7 +41,21 @@ actual suspend fun KmpFsRef.sink(mode: KmpFsWriteMode): Outcome<IKmpIoSink, KmpF
             .unwrapOrReturn { return Outcome.Error(KmpFsError.Unknown(it.error)) }
     }
 
-    return Outcome.Ok(WasmKmpIoSink(writable))
+    return Outcome.Ok(WasmFileStreamKmpIoSink(writable))
+}
+
+private suspend fun KmpFsRef.downloadableSink(mode: KmpFsWriteMode): Outcome<IKmpIoSink, KmpFsError> {
+    val handle = WasmFsHandleRegister.getHandle(ref)
+    if (handle is WasmPendingDownload) return Outcome.Ok(WasmDownloadableKmpIoSink(name))
+
+    if (handle !is File) return Outcome.Error(KmpFsError.InvalidRef)
+    if (mode != KmpFsWriteMode.Append) return Outcome.Ok(WasmDownloadableKmpIoSink(name))
+
+    val existingBytes = handle.unsafeCast<Blob>().arrayBuffer().kmpAwaitOutcome()
+        .unwrapOrReturn { return Outcome.Error(KmpFsError.Unknown(it.error)) }
+        .toByteArray()
+
+    return Outcome.Ok(WasmDownloadableKmpIoSink(name, existingBytes))
 }
 
 private suspend fun KmpFsRef.getFile(): Outcome<File, KmpFsError> {
